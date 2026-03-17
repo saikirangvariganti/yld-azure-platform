@@ -1,0 +1,109 @@
+###############################################################################
+# Flagger Canary Resource — Progressive Traffic-Weighted Rollout
+###############################################################################
+apiVersion: flagger.app/v1beta1
+kind: Canary
+metadata:
+  name: platform-app
+  namespace: production
+spec:
+  # Target deployment
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: platform-app
+
+  # Service configuration
+  service:
+    port: 80
+    targetPort: 8080
+    gateways:
+      - public-gateway.istio-system.svc.cluster.local
+    hosts:
+      - app.yld-platform.io
+
+  # Canary analysis configuration
+  analysis:
+    # Schedule interval for analysis
+    interval: 1m
+
+    # Max traffic percentage routed to canary
+    maxWeight: 50
+
+    # Traffic increment step
+    stepWeight: 10
+
+    # Number of iterations before promotion
+    threshold: 5
+
+    # Prometheus metrics checks
+    metrics:
+      - name: request-success-rate
+        thresholdRange:
+          min: 99
+        interval: 1m
+
+      - name: request-duration
+        thresholdRange:
+          max: 500
+        interval: 1m
+
+      - name: error-rate
+        templateRef:
+          name: error-rate
+          namespace: flagger-system
+        thresholdRange:
+          max: 1
+        interval: 1m
+
+    # Automated load testing during canary
+    webhooks:
+      - name: load-test
+        type: rollout
+        url: http://flagger-loadtester.flagger-system/
+        timeout: 15s
+        metadata:
+          type: cmd
+          cmd: "hey -z 1m -q 10 -c 2 http://platform-app-canary.production/"
+
+      - name: acceptance-test
+        type: pre-rollout
+        url: http://flagger-loadtester.flagger-system/
+        timeout: 30s
+        metadata:
+          type: bash
+          cmd: "curl -sf http://platform-app-canary.production:80/healthz"
+
+    # Alert on canary events
+    alerts:
+      - name: slack-notification
+        severity: info
+        providerRef:
+          name: slack
+          namespace: flagger-system
+---
+###############################################################################
+# Custom Metric Template — Error Rate from Prometheus
+###############################################################################
+apiVersion: flagger.app/v1beta1
+kind: MetricTemplate
+metadata:
+  name: error-rate
+  namespace: flagger-system
+spec:
+  provider:
+    type: prometheus
+    address: http://prometheus-server.monitoring:9090
+  query: |
+    100 - sum(
+      rate(http_requests_total{
+        namespace="{{ namespace }}",
+        deployment="{{ target }}",
+        status!~"5.*"
+      }[{{ interval }}])
+    ) / sum(
+      rate(http_requests_total{
+        namespace="{{ namespace }}",
+        deployment="{{ target }}"
+      }[{{ interval }}])
+    ) * 100

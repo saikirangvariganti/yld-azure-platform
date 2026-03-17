@@ -1,0 +1,4 @@
+requests>=2.31.0
+prometheus-api-client>=0.5.3
+pytest>=7.4.0
+pytest-mock>=3.12.0

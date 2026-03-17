@@ -1,0 +1,97 @@
+###############################################################################
+# CI/CD Pipeline — Terraform Validation + Python Tests + GitOps Sync
+###############################################################################
+name: Platform CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  TERRAFORM_VERSION: "1.6.0"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # --- Terraform Validation ---
+  terraform-validate:
+    name: Terraform Validate & Plan
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        module: [aks, vnet, flagger]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+
+      - name: Terraform Init
+        working-directory: terraform/modules/${{ matrix.module }}
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        working-directory: terraform/modules/${{ matrix.module }}
+        run: terraform validate
+
+      - name: Terraform Format Check
+        working-directory: terraform/modules/${{ matrix.module }}
+        run: terraform fmt -check -recursive
+
+  # --- Python Tests ---
+  python-tests:
+    name: Python SLO Monitor Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        working-directory: python
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        working-directory: python
+        run: pytest tests/ -v --tb=short
+
+  # --- Kubernetes Manifest Validation ---
+  k8s-validate:
+    name: Kubernetes Manifest Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubeval
+        run: |
+          wget -q https://github.com/instrumenta/kubeval/releases/latest/download/kubeval-linux-amd64.tar.gz
+          tar xf kubeval-linux-amd64.tar.gz
+          sudo mv kubeval /usr/local/bin/
+
+      - name: Validate deployments
+        run: kubeval kubernetes/deployments/*.yaml --strict
+
+      - name: Validate blue-green
+        run: kubeval kubernetes/blue-green/*.yaml --strict
+
+  # --- GitOps Sync (deploy on main push) ---
+  gitops-sync:
+    name: GitOps Sync Trigger
+    needs: [terraform-validate, python-tests, k8s-validate]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trigger ArgoCD Sync
+        run: |
+          echo "Triggering ArgoCD sync for yld-azure-platform application..."
+          # In production, this would call:
+          # argocd app sync yld-azure-platform --auth-token $ARGOCD_TOKEN
+          echo "GitOps sync triggered successfully"

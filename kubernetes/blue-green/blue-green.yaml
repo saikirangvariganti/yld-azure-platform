@@ -1,0 +1,134 @@
+###############################################################################
+# Blue/Green Deployment Strategy with Service Switching
+###############################################################################
+
+# --- Blue Deployment (Current Production) ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-app-blue
+  namespace: production
+  labels:
+    app: platform-app
+    slot: blue
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: platform-app
+      slot: blue
+  template:
+    metadata:
+      labels:
+        app: platform-app
+        slot: blue
+        version: v1
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      containers:
+        - name: app
+          image: yld-platform/app:v1
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+---
+# --- Green Deployment (New Version) ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-app-green
+  namespace: production
+  labels:
+    app: platform-app
+    slot: green
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: platform-app
+      slot: green
+  template:
+    metadata:
+      labels:
+        app: platform-app
+        slot: green
+        version: v2
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      containers:
+        - name: app
+          image: yld-platform/app:v2
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+---
+# --- Production Service (points to active slot) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-app-production
+  namespace: production
+  labels:
+    app: platform-app
+  annotations:
+    deployment.strategy: blue-green
+    active.slot: blue  # Switch to 'green' during cutover
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+  selector:
+    app: platform-app
+    slot: blue  # Change to 'green' for cutover
+
+---
+# --- Preview Service (points to inactive slot for testing) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-app-preview
+  namespace: production
+  labels:
+    app: platform-app
+    role: preview
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+  selector:
+    app: platform-app
+    slot: green  # Always points to the NEW version for pre-production testing
